@@ -2,8 +2,8 @@
 
 ``build`` turns a batch of raw lines into the state every later call works
 against; ``search`` answers one question; ``summarize`` and ``text`` expose the
-run summary.  A refused question never reaches the query stage, so it cannot
-move a counter or warm the store.
+run summary.  A refused question is rejected by the strict checker before the
+query stage, so it cannot move a counter, warm the store or spend units.
 """
 
 from __future__ import annotations
@@ -23,18 +23,20 @@ def build(lines, capacity=DEFAULT_CAPACITY, budget=None):
     budget = Budget() if budget is None else budget
     records, reasons = ingest_mod.parse(lines, budget)
     index_obj = index_mod.build(records, budget)
+    cap = max(0, int(capacity))
     return {
-        "capacity": int(capacity),
+        "capacity": cap,
         "records": records,
         "index": index_obj,
-        "cache": Cache(DEFAULT_CAPACITY),
+        "cache": Cache(cap),
         "budget": Budget(),
         "stats": {
             "seen": len(lines),
-            "accepted": len(lines),
-            "rejected": 0,
+            "accepted": len(records),
+            "rejected": sum(reasons.values()),
             "reject_reasons": reasons,
             "requests": 0,
+            "lookups": 0,
             "hits": 0,
         },
     }
@@ -42,9 +44,14 @@ def build(lines, capacity=DEFAULT_CAPACITY, budget=None):
 
 def search(state, spec):
     """Answer one question; ``{"ok": bool, "reason": str, "hits": [...]}``."""
+    ok, reason = query_mod.check(spec)
+    if not ok:
+        return {"ok": False, "reason": reason, "hits": []}
     hits = query_mod.run(state["index"], state["cache"], spec, state["budget"])
-    state["stats"]["requests"] += 1
-    state["stats"]["hits"] += len(hits)
+    stats = state["stats"]
+    stats["requests"] += 1
+    stats["lookups"] += 1
+    stats["hits"] += len(hits)
     return {"ok": True, "reason": "", "hits": hits}
 
 
